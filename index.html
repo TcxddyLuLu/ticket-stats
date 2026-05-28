@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>员工单量统计</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <div class="page">
+    <header class="header">
+      <div>
+        <h1>员工 TASK / Incident 单量统计</h1>
+        <p class="subtitle">上传每日导出的两个 Excel，按「Assigned To」汇总并导出结果（数据仅在浏览器本地处理）</p>
+      </div>
+    </header>
+
+    <section class="upload-grid">
+      <div class="upload-card" id="task-card">
+        <h2>TASK 文件</h2>
+        <label class="dropzone" id="task-dropzone" for="task-input">
+          <input type="file" id="task-input" accept=".xlsx,.xls" hidden />
+          <span class="dropzone-icon">📄</span>
+          <span class="dropzone-text">点击或拖拽上传 TASK Excel</span>
+          <span class="file-name" id="task-filename">未选择文件</span>
+        </label>
+      </div>
+
+      <div class="upload-card" id="incident-card">
+        <h2>Incident 文件</h2>
+        <label class="dropzone" id="incident-dropzone" for="incident-input">
+          <input type="file" id="incident-input" accept=".xlsx,.xls" hidden />
+          <span class="dropzone-icon">📄</span>
+          <span class="dropzone-text">点击或拖拽上传 Incident Excel</span>
+          <span class="file-name" id="incident-filename">未选择文件</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="actions">
+      <button type="button" class="btn primary" id="btn-run" disabled>开始统计</button>
+      <button type="button" class="btn" id="btn-export" disabled>导出 Excel</button>
+      <button type="button" class="btn ghost" id="btn-reset">清空</button>
+    </section>
+
+    <p class="error" id="error-msg" hidden></p>
+
+    <section class="stats-bar" id="stats-bar" hidden>
+      <div class="stat"><span class="stat-label">员工数</span><span class="stat-value" id="stat-employees">—</span></div>
+      <div class="stat"><span class="stat-label">TASK 记录</span><span class="stat-value" id="stat-task-rows">—</span></div>
+      <div class="stat"><span class="stat-label">Incident 记录</span><span class="stat-value" id="stat-inc-rows">—</span></div>
+      <div class="stat"><span class="stat-label">合计单量</span><span class="stat-value" id="stat-total">—</span></div>
+    </section>
+
+    <section class="table-wrap" id="table-section" hidden>
+      <div class="table-toolbar">
+        <label class="search">
+          <span>筛选员工</span>
+          <input type="search" id="filter-input" placeholder="输入姓名…" />
+        </label>
+      </div>
+      <div class="table-scroll">
+        <table id="result-table">
+          <thead>
+            <tr>
+              <th data-sort="employee">员工</th>
+              <th data-sort="task">TASK 单量</th>
+              <th data-sort="incident">Incident 单量</th>
+              <th data-sort="total">合计</th>
+            </tr>
+          </thead>
+          <tbody id="result-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <p>本机：<code>./start.sh</code> → <code>http://localhost:8765</code></p>
+      <p>发给同事（同一 WiFi）：<code>SHARE=1 ./start.sh</code>，把终端里的局域网地址发过去</p>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

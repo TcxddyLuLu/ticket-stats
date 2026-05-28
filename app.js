@@ -1,0 +1,318 @@
+const ASSIGNEE_KEYS = ["Assigned To", "assigned to", "Assigned to", "指派给", "Assignee"];
+
+let taskFile = null;
+let incidentFile = null;
+let summaryRows = [];
+let sortKey = "total";
+let sortDir = "desc";
+let filterText = "";
+
+const els = {
+  taskInput: document.getElementById("task-input"),
+  incidentInput: document.getElementById("incident-input"),
+  taskFilename: document.getElementById("task-filename"),
+  incidentFilename: document.getElementById("incident-filename"),
+  taskCard: document.getElementById("task-card"),
+  incidentCard: document.getElementById("incident-card"),
+  taskDropzone: document.getElementById("task-dropzone"),
+  incidentDropzone: document.getElementById("incident-dropzone"),
+  btnRun: document.getElementById("btn-run"),
+  btnExport: document.getElementById("btn-export"),
+  btnReset: document.getElementById("btn-reset"),
+  errorMsg: document.getElementById("error-msg"),
+  statsBar: document.getElementById("stats-bar"),
+  tableSection: document.getElementById("table-section"),
+  resultBody: document.getElementById("result-body"),
+  filterInput: document.getElementById("filter-input"),
+  statEmployees: document.getElementById("stat-employees"),
+  statTaskRows: document.getElementById("stat-task-rows"),
+  statIncRows: document.getElementById("stat-inc-rows"),
+  statTotal: document.getElementById("stat-total"),
+};
+
+function showError(message) {
+  els.errorMsg.hidden = !message;
+  els.errorMsg.textContent = message || "";
+}
+
+function updateRunButton() {
+  els.btnRun.disabled = !(taskFile && incidentFile);
+}
+
+function setupDropzone(dropzone, input, onFile) {
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("dragover");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("dragover");
+    const file = e.dataTransfer.files?.[0];
+    if (file) onFile(file);
+  });
+  input.addEventListener("change", () => {
+    const file = input.files?.[0];
+    if (file) onFile(file);
+  });
+}
+
+function setTaskFile(file) {
+  if (!/\.xlsx?$/i.test(file.name)) {
+    showError("TASK 文件请选择 .xlsx 或 .xls 格式");
+    return;
+  }
+  taskFile = file;
+  els.taskFilename.textContent = file.name;
+  els.taskCard.classList.add("ready");
+  showError("");
+  updateRunButton();
+}
+
+function setIncidentFile(file) {
+  if (!/\.xlsx?$/i.test(file.name)) {
+    showError("Incident 文件请选择 .xlsx 或 .xls 格式");
+    return;
+  }
+  incidentFile = file;
+  els.incidentFilename.textContent = file.name;
+  els.incidentCard.classList.add("ready");
+  showError("");
+  updateRunButton();
+}
+
+function readWorkbook(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const data = new Uint8Array(e.target.result);
+        const wb = XLSX.read(data, { type: "array", cellDates: true });
+        const sheetName = wb.SheetNames[0];
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: "" });
+        resolve({ rows, sheetName, fileName: file.name });
+      } catch (err) {
+        reject(err);
+      }
+    };
+    reader.onerror = () => reject(new Error("文件读取失败"));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function findAssigneeKey(row) {
+  if (!row || typeof row !== "object") return null;
+  for (const key of ASSIGNEE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(row, key)) return key;
+  }
+  const keys = Object.keys(row);
+  const fuzzy = keys.find((k) => /assign/i.test(k) && /to/i.test(k));
+  return fuzzy || null;
+}
+
+function countByAssignee(rows, label) {
+  if (!rows.length) {
+    throw new Error(`${label} 文件没有数据行`);
+  }
+  const key = findAssigneeKey(rows[0]);
+  if (!key) {
+    throw new Error(
+      `${label} 文件中未找到「Assigned To」列，请确认导出字段包含指派人`
+    );
+  }
+  const counts = new Map();
+  for (const row of rows) {
+    const raw = row[key];
+    const name =
+      raw === null || raw === undefined || String(raw).trim() === ""
+        ? "(未分配)"
+        : String(raw).trim();
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  return counts;
+}
+
+function mergeCounts(taskCounts, incCounts) {
+  const employees = new Set([...taskCounts.keys(), ...incCounts.keys()]);
+  const rows = [];
+  for (const employee of employees) {
+    const task = taskCounts.get(employee) || 0;
+    const incident = incCounts.get(employee) || 0;
+    rows.push({ employee, task, incident, total: task + incident });
+  }
+  rows.sort((a, b) => b.total - a.total || b.task - a.task || a.employee.localeCompare(b.employee, "zh-CN"));
+  return rows;
+}
+
+function getFilteredRows() {
+  const q = filterText.trim().toLowerCase();
+  if (!q) return [...summaryRows];
+  return summaryRows.filter((r) => r.employee.toLowerCase().includes(q));
+}
+
+function sortRows(rows) {
+  const sorted = [...rows];
+  const dir = sortDir === "asc" ? 1 : -1;
+  sorted.sort((a, b) => {
+    if (sortKey === "employee") {
+      return dir * a.employee.localeCompare(b.employee, "zh-CN");
+    }
+    return dir * (a[sortKey] - b[sortKey]);
+  });
+  return sorted;
+}
+
+function renderTable() {
+  const rows = sortRows(getFilteredRows());
+  els.resultBody.innerHTML = rows
+    .map(
+      (r) => `
+    <tr>
+      <td>${escapeHtml(r.employee)}</td>
+      <td class="num">${r.task}</td>
+      <td class="num">${r.incident}</td>
+      <td class="num"><strong>${r.total}</strong></td>
+    </tr>`
+    )
+    .join("");
+
+  document.querySelectorAll("#result-table th").forEach((th) => {
+    th.classList.remove("sorted-asc", "sorted-desc");
+    if (th.dataset.sort === sortKey) {
+      th.classList.add(sortDir === "asc" ? "sorted-asc" : "sorted-desc");
+    }
+  });
+}
+
+function escapeHtml(str) {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderStats(meta) {
+  els.statsBar.hidden = false;
+  els.tableSection.hidden = false;
+  els.statEmployees.textContent = summaryRows.length;
+  els.statTaskRows.textContent = meta.taskRowCount;
+  els.statIncRows.textContent = meta.incRowCount;
+  els.statTotal.textContent = summaryRows.reduce((s, r) => s + r.total, 0);
+}
+
+async function runStats() {
+  showError("");
+  els.btnRun.disabled = true;
+  els.btnRun.textContent = "统计中…";
+
+  try {
+    const [taskData, incData] = await Promise.all([
+      readWorkbook(taskFile),
+      readWorkbook(incidentFile),
+    ]);
+
+    const taskCounts = countByAssignee(taskData.rows, "TASK");
+    const incCounts = countByAssignee(incData.rows, "Incident");
+    summaryRows = mergeCounts(taskCounts, incCounts);
+
+    renderStats({
+      taskRowCount: taskData.rows.length,
+      incRowCount: incData.rows.length,
+      taskFileName: taskData.fileName,
+      incFileName: incData.fileName,
+    });
+    renderTable();
+    els.btnExport.disabled = false;
+
+    window.__exportMeta = {
+      taskFileName: taskData.fileName,
+      incFileName: incData.fileName,
+      taskRowCount: taskData.rows.length,
+      incRowCount: incData.rows.length,
+    };
+  } catch (err) {
+    showError(err.message || "统计失败，请检查文件格式");
+    els.btnExport.disabled = true;
+  } finally {
+    els.btnRun.disabled = !(taskFile && incidentFile);
+    els.btnRun.textContent = "开始统计";
+  }
+}
+
+function exportExcel() {
+  if (!summaryRows.length) return;
+
+  const meta = window.__exportMeta || {};
+  const now = new Date();
+  const dateStr = now.toISOString().slice(0, 10);
+
+  const summarySheet = XLSX.utils.json_to_sheet(
+    summaryRows.map((r) => ({
+      员工: r.employee,
+      TASK单量: r.task,
+      Incident单量: r.incident,
+      合计: r.total,
+    }))
+  );
+
+  const infoSheet = XLSX.utils.json_to_sheet([
+    { 项目: "统计时间", 内容: now.toLocaleString("zh-CN") },
+    { 项目: "TASK 文件", 内容: meta.taskFileName || taskFile?.name || "" },
+    { 项目: "Incident 文件", 内容: meta.incFileName || incidentFile?.name || "" },
+    { 项目: "TASK 记录数", 内容: meta.taskRowCount ?? "" },
+    { 项目: "Incident 记录数", 内容: meta.incRowCount ?? "" },
+    { 项目: "说明", 内容: "按 Assigned To 分组计数" },
+  ]);
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, summarySheet, "员工单量汇总");
+  XLSX.utils.book_append_sheet(wb, infoSheet, "说明");
+  XLSX.writeFile(wb, `员工TASK与Incident单量统计_${dateStr}.xlsx`);
+}
+
+function resetAll() {
+  taskFile = null;
+  incidentFile = null;
+  summaryRows = [];
+  filterText = "";
+  els.taskInput.value = "";
+  els.incidentInput.value = "";
+  els.taskFilename.textContent = "未选择文件";
+  els.incidentFilename.textContent = "未选择文件";
+  els.taskCard.classList.remove("ready");
+  els.incidentCard.classList.remove("ready");
+  els.filterInput.value = "";
+  els.statsBar.hidden = true;
+  els.tableSection.hidden = true;
+  els.resultBody.innerHTML = "";
+  els.btnRun.disabled = true;
+  els.btnExport.disabled = true;
+  showError("");
+}
+
+setupDropzone(els.taskDropzone, els.taskInput, setTaskFile);
+setupDropzone(els.incidentDropzone, els.incidentInput, setIncidentFile);
+
+els.btnRun.addEventListener("click", runStats);
+els.btnExport.addEventListener("click", exportExcel);
+els.btnReset.addEventListener("click", resetAll);
+
+els.filterInput.addEventListener("input", (e) => {
+  filterText = e.target.value;
+  renderTable();
+});
+
+document.querySelectorAll("#result-table th").forEach((th) => {
+  th.addEventListener("click", () => {
+    const key = th.dataset.sort;
+    if (!key) return;
+    if (sortKey === key) {
+      sortDir = sortDir === "asc" ? "desc" : "asc";
+    } else {
+      sortKey = key;
+      sortDir = key === "employee" ? "asc" : "desc";
+    }
+    renderTable();
+  });
+});
