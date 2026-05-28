@@ -36,7 +36,7 @@ function showError(message) {
 }
 
 function updateRunButton() {
-  els.btnRun.disabled = !(taskFile && incidentFile);
+  els.btnRun.disabled = !(taskFile || incidentFile);
 }
 
 function setupDropzone(dropzone, input, onFile) {
@@ -208,34 +208,34 @@ async function runStats() {
 
   try {
     const [taskData, incData] = await Promise.all([
-      readWorkbook(taskFile),
-      readWorkbook(incidentFile),
+      taskFile ? readWorkbook(taskFile) : Promise.resolve(null),
+      incidentFile ? readWorkbook(incidentFile) : Promise.resolve(null),
     ]);
 
-    const taskCounts = countByAssignee(taskData.rows, "TASK");
-    const incCounts = countByAssignee(incData.rows, "Incident");
+    const taskCounts = taskData ? countByAssignee(taskData.rows, "TASK") : new Map();
+    const incCounts = incData ? countByAssignee(incData.rows, "Incident") : new Map();
     summaryRows = mergeCounts(taskCounts, incCounts);
 
     renderStats({
-      taskRowCount: taskData.rows.length,
-      incRowCount: incData.rows.length,
-      taskFileName: taskData.fileName,
-      incFileName: incData.fileName,
+      taskRowCount: taskData ? taskData.rows.length : 0,
+      incRowCount: incData ? incData.rows.length : 0,
+      taskFileName: taskData ? taskData.fileName : "",
+      incFileName: incData ? incData.fileName : "",
     });
     renderTable();
     els.btnExport.disabled = false;
 
     window.__exportMeta = {
-      taskFileName: taskData.fileName,
-      incFileName: incData.fileName,
-      taskRowCount: taskData.rows.length,
-      incRowCount: incData.rows.length,
+      taskFileName: taskData ? taskData.fileName : "",
+      incFileName: incData ? incData.fileName : "",
+      taskRowCount: taskData ? taskData.rows.length : 0,
+      incRowCount: incData ? incData.rows.length : 0,
     };
   } catch (err) {
     showError(err.message || "统计失败，请检查文件格式");
     els.btnExport.disabled = true;
   } finally {
-    els.btnRun.disabled = !(taskFile && incidentFile);
+    els.btnRun.disabled = !(taskFile || incidentFile);
     els.btnRun.textContent = "开始统计";
   }
 }
