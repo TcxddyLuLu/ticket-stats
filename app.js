@@ -1,8 +1,17 @@
 const ASSIGNEE_KEYS = ["Assigned To", "assigned to", "Assigned to", "指派给", "Assignee"];
+const ASSIGNMENT_GROUP_KEYS = [
+  "Assignment Group",
+  "assignment group",
+  "Assignment group",
+  "指派组",
+  "分配组",
+];
+const CAMPUS_ASSIGNMENT_GROUP = "GSaS-EUC Field-APAC-CHN-Shanghai-Campus";
 
 let taskFile = null;
 let incidentFile = null;
 let summaryRows = [];
+let campusSummaryRows = [];
 let sortKey = "total";
 let sortDir = "desc";
 let filterText = "";
@@ -110,18 +119,46 @@ function findAssigneeKey(row) {
   return fuzzy || null;
 }
 
-function countByAssignee(rows, label) {
-  if (!rows.length) {
+function findAssignmentGroupKey(row) {
+  if (!row || typeof row !== "object") return null;
+  for (const key of ASSIGNMENT_GROUP_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(row, key)) return key;
+  }
+  const keys = Object.keys(row);
+  return keys.find((k) => /assignment/i.test(k) && /group/i.test(k)) || null;
+}
+
+function filterRowsByAssignmentGroup(rows, assignmentGroup) {
+  if (!rows.length || !assignmentGroup) return [];
+  const groupKey = findAssignmentGroupKey(rows[0]);
+  if (!groupKey) return [];
+  const target = assignmentGroup.trim();
+  return rows.filter((row) => String(row[groupKey] ?? "").trim() === target);
+}
+
+function countByAssignee(rows, label, options = {}) {
+  const { assignmentGroup = null, allowEmpty = false } = options;
+  let workingRows = rows;
+
+  if (assignmentGroup) {
+    workingRows = filterRowsByAssignmentGroup(rows, assignmentGroup);
+    if (!workingRows.length) return new Map();
+  }
+
+  if (!workingRows.length) {
+    if (allowEmpty) return new Map();
     throw new Error(`${label} 文件没有数据行`);
   }
-  const key = findAssigneeKey(rows[0]);
+
+  const key = findAssigneeKey(workingRows[0]);
   if (!key) {
     throw new Error(
       `${label} 文件中未找到「Assigned To」列，请确认导出字段包含指派人`
     );
   }
+
   const counts = new Map();
-  for (const row of rows) {
+  for (const row of workingRows) {
     const raw = row[key];
     const name =
       raw === null || raw === undefined || String(raw).trim() === ""
@@ -140,8 +177,16 @@ function mergeCounts(taskCounts, incCounts) {
     const incident = incCounts.get(employee) || 0;
     rows.push({ employee, task, incident, total: task + incident });
   }
-  rows.sort((a, b) => b.total - a.total || b.task - a.task || a.employee.localeCompare(b.employee, "zh-CN"));
-  return rows;
+  return sortSummaryRows(rows);
+}
+
+function sortSummaryRows(rows) {
+  return [...rows].sort(
+    (a, b) =>
+      b.total - a.total ||
+      b.task - a.task ||
+      a.employee.localeCompare(b.employee, "zh-CN")
+  );
 }
 
 function getFilteredRows() {
@@ -212,9 +257,27 @@ async function runStats() {
       incidentFile ? readWorkbook(incidentFile) : Promise.resolve(null),
     ]);
 
-    const taskCounts = taskData ? countByAssignee(taskData.rows, "TASK") : new Map();
-    const incCounts = incData ? countByAssignee(incData.rows, "Incident") : new Map();
+    const taskCounts = taskData
+      ? countByAssignee(taskData.rows, "TASK")
+      : new Map();
+    const incCounts = incData
+      ? countByAssignee(incData.rows, "Incident")
+      : new Map();
     summaryRows = mergeCounts(taskCounts, incCounts);
+
+    const campusTaskCounts = taskData
+      ? countByAssignee(taskData.rows, "TASK", {
+          assignmentGroup: CAMPUS_ASSIGNMENT_GROUP,
+          allowEmpty: true,
+        })
+      : new Map();
+    const campusIncCounts = incData
+      ? countByAssignee(incData.rows, "Incident", {
+          assignmentGroup: CAMPUS_ASSIGNMENT_GROUP,
+          allowEmpty: true,
+        })
+      : new Map();
+    campusSummaryRows = mergeCounts(campusTaskCounts, campusIncCounts);
 
     renderStats({
       taskRowCount: taskData ? taskData.rows.length : 0,
@@ -230,6 +293,8 @@ async function runStats() {
       incFileName: incData ? incData.fileName : "",
       taskRowCount: taskData ? taskData.rows.length : 0,
       incRowCount: incData ? incData.rows.length : 0,
+      campusGroup: CAMPUS_ASSIGNMENT_GROUP,
+      campusEmployeeCount: campusSummaryRows.length,
     };
   } catch (err) {
     showError(err.message || "统计失败，请检查文件格式");
@@ -240,20 +305,35 @@ async function runStats() {
   }
 }
 
+function createAutofilterSummarySheet(rows) {
+  const sorted = sortSummaryRows(rows);
+  const aoa = [["员工", "TASK单量", "Incident单量", "合计"]];
+  for (const r of sorted) {
+    aoa.push([r.employee, r.task, r.incident, r.total]);
+  }
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws["!autofilter"] = { ref: `A1:D${Math.max(1, aoa.length)}` };
+  ws["!cols"] = [{ wch: 24 }, { wch: 12 }, { wch: 14 }, { wch: 10 }];
+  return ws;
+}
+
 function exportExcel() {
-  if (!summaryRows.length) return;
+  if (!summaryRows.length && !campusSummaryRows.length) return;
 
   const meta = window.__exportMeta || {};
   const now = new Date();
   const dateStr = now.toISOString().slice(0, 10);
 
-  const summarySheet = XLSX.utils.json_to_sheet(
-    summaryRows.map((r) => ({
-      员工: r.employee,
-      TASK单量: r.task,
-      Incident单量: r.incident,
-      合计: r.total,
-    }))
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    createAutofilterSummarySheet(summaryRows),
+    "全员单量汇总"
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    createAutofilterSummarySheet(campusSummaryRows),
+    "Campus单量汇总"
   );
 
   const infoSheet = XLSX.utils.json_to_sheet([
@@ -262,12 +342,19 @@ function exportExcel() {
     { 项目: "Incident 文件", 内容: meta.incFileName || incidentFile?.name || "" },
     { 项目: "TASK 记录数", 内容: meta.taskRowCount ?? "" },
     { 项目: "Incident 记录数", 内容: meta.incRowCount ?? "" },
-    { 项目: "说明", 内容: "按 Assigned To 分组计数" },
+    {
+      项目: "Campus 筛选组",
+      内容: meta.campusGroup || CAMPUS_ASSIGNMENT_GROUP,
+    },
+    { 项目: "Campus 员工数", 内容: meta.campusEmployeeCount ?? campusSummaryRows.length },
+    {
+      项目: "说明",
+      内容:
+        "按 Assigned To 分组计数；合计降序；前两表已启用 Excel 自动筛选。Campus 表仅统计 Assignment Group 等于 Campus 组的记录。",
+    },
   ]);
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, summarySheet, "员工单量汇总");
   XLSX.utils.book_append_sheet(wb, infoSheet, "说明");
+
   XLSX.writeFile(wb, `员工TASK与Incident单量统计_${dateStr}.xlsx`);
 }
 
@@ -275,6 +362,7 @@ function resetAll() {
   taskFile = null;
   incidentFile = null;
   summaryRows = [];
+  campusSummaryRows = [];
   filterText = "";
   els.taskInput.value = "";
   els.incidentInput.value = "";
