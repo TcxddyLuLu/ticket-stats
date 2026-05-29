@@ -136,6 +136,29 @@ function filterRowsByAssignmentGroup(rows, assignmentGroup) {
   return rows.filter((row) => String(row[groupKey] ?? "").trim() === target);
 }
 
+function normalizeAssigneeName(raw) {
+  if (raw === null || raw === undefined || String(raw).trim() === "") {
+    return "(未分配)";
+  }
+  return String(raw).trim();
+}
+
+/** 曾在 Campus 组出现过工单的员工（不含未分配） */
+function getCampusAssignees(rows) {
+  const filtered = filterRowsByAssignmentGroup(rows, CAMPUS_ASSIGNMENT_GROUP);
+  if (!filtered.length) return new Set();
+
+  const key = findAssigneeKey(filtered[0]);
+  if (!key) return new Set();
+
+  const names = new Set();
+  for (const row of filtered) {
+    const name = normalizeAssigneeName(row[key]);
+    if (name !== "(未分配)") names.add(name);
+  }
+  return names;
+}
+
 function countByAssignee(rows, label, options = {}) {
   const { assignmentGroup = null, allowEmpty = false } = options;
   let workingRows = rows;
@@ -159,18 +182,16 @@ function countByAssignee(rows, label, options = {}) {
 
   const counts = new Map();
   for (const row of workingRows) {
-    const raw = row[key];
-    const name =
-      raw === null || raw === undefined || String(raw).trim() === ""
-        ? "(未分配)"
-        : String(raw).trim();
+    const name = normalizeAssigneeName(row[key]);
     counts.set(name, (counts.get(name) || 0) + 1);
   }
   return counts;
 }
 
-function mergeCounts(taskCounts, incCounts) {
-  const employees = new Set([...taskCounts.keys(), ...incCounts.keys()]);
+function mergeCounts(taskCounts, incCounts, employeeFilter = null) {
+  const employees = employeeFilter
+    ? [...employeeFilter]
+    : [...new Set([...taskCounts.keys(), ...incCounts.keys()])];
   const rows = [];
   for (const employee of employees) {
     const task = taskCounts.get(employee) || 0;
@@ -265,19 +286,11 @@ async function runStats() {
       : new Map();
     summaryRows = mergeCounts(taskCounts, incCounts);
 
-    const campusTaskCounts = taskData
-      ? countByAssignee(taskData.rows, "TASK", {
-          assignmentGroup: CAMPUS_ASSIGNMENT_GROUP,
-          allowEmpty: true,
-        })
-      : new Map();
-    const campusIncCounts = incData
-      ? countByAssignee(incData.rows, "Incident", {
-          assignmentGroup: CAMPUS_ASSIGNMENT_GROUP,
-          allowEmpty: true,
-        })
-      : new Map();
-    campusSummaryRows = mergeCounts(campusTaskCounts, campusIncCounts);
+    const campusAssignees = new Set([
+      ...(taskData ? getCampusAssignees(taskData.rows) : []),
+      ...(incData ? getCampusAssignees(incData.rows) : []),
+    ]);
+    campusSummaryRows = mergeCounts(taskCounts, incCounts, campusAssignees);
 
     renderStats({
       taskRowCount: taskData ? taskData.rows.length : 0,
@@ -307,12 +320,27 @@ async function runStats() {
 
 function createAutofilterSummarySheet(rows) {
   const sorted = sortSummaryRows(rows);
+  const dataEndRow = sorted.length + 1;
+  const totalRow = dataEndRow + 1;
   const aoa = [["员工", "TASK单量", "Incident单量", "合计"]];
   for (const r of sorted) {
-    aoa.push([r.employee, r.task, r.incident, r.total]);
+    aoa.push([r.employee, r.task, r.incident, null]);
   }
+  aoa.push(["合计", null, null, null]);
+
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!autofilter"] = { ref: `A1:D${Math.max(1, aoa.length)}` };
+
+  for (let i = 0; i < sorted.length; i++) {
+    const rowNum = i + 2;
+    ws[`D${rowNum}`] = { t: "n", f: `B${rowNum}+C${rowNum}` };
+  }
+  if (sorted.length) {
+    ws[`B${totalRow}`] = { t: "n", f: `SUM(B2:B${dataEndRow})` };
+    ws[`C${totalRow}`] = { t: "n", f: `SUM(C2:C${dataEndRow})` };
+    ws[`D${totalRow}`] = { t: "n", f: `SUM(D2:D${dataEndRow})` };
+  }
+
+  ws["!autofilter"] = { ref: `A1:D${dataEndRow}` };
   ws["!cols"] = [{ wch: 24 }, { wch: 12 }, { wch: 14 }, { wch: 10 }];
   return ws;
 }
@@ -350,7 +378,7 @@ function exportExcel() {
     {
       项目: "说明",
       内容:
-        "按 Assigned To 分组计数；合计降序；前两表已启用 Excel 自动筛选。Campus 表仅统计 Assignment Group 等于 Campus 组的记录。",
+        "按 Assigned To 分组计数；合计列= TASK + Incident（Excel 公式）；表末合计行为 SUM 校验。Campus 表：曾在 Campus 组出现过工单的员工，统计其在两份导出中的全部单量。",
     },
   ]);
   XLSX.utils.book_append_sheet(wb, infoSheet, "说明");
